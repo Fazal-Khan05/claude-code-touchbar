@@ -2,12 +2,19 @@ import XCTest
 @testable import TouchBarCore
 
 /// A stand-in for the app: accepts connections on a socket and answers each line with `reply`.
+///
+/// The accept loop owns the listening socket and is the only thing that closes it, and `stop()`
+/// waits for the loop to finish. Closing the socket from another thread would let its descriptor
+/// number be reused by the next test's server while this loop was still accepting on it, so one
+/// test's fake app could answer another test's request.
 final class FakeApp {
     let path: String
     private let listener: Int32
     private let queue = DispatchQueue(label: "fake-app")
+    private let finished = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var lines: [String] = []
+    private var stopping = false
     private var stopped = false
 
     /// `reply` returns the line to send back, or nil to hang up without replying.
@@ -19,17 +26,33 @@ final class FakeApp {
         listener = UnixSocket.listen(path: path)!
         queue.async { [self] in
             var open: [Int32] = []
-            while true {
-                guard let client = UnixSocket.accept(listener) else { break }
-                guard let line = UnixSocket.readLine(client, timeout: 2) else { UnixSocket.close(client); continue }
+            while let client = UnixSocket.accept(listener) {
+                if isStopping {
+                    UnixSocket.close(client)
+                    break
+                }
+                guard let line = UnixSocket.readLine(client, timeout: 2) else {
+                    UnixSocket.close(client)
+                    continue
+                }
                 lock.lock(); lines.append(line); lock.unlock()
                 let answer = reply(line)
-                if answer == FakeApp.silent { open.append(client); continue }
+                if answer == FakeApp.silent {
+                    open.append(client)
+                    continue
+                }
                 if let answer { UnixSocket.writeLine(client, answer) }
                 UnixSocket.close(client)
             }
             open.forEach(UnixSocket.close)
+            UnixSocket.close(listener)
+            finished.signal()
         }
+    }
+
+    private var isStopping: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stopping
     }
 
     var received: [String] {
@@ -38,13 +61,17 @@ final class FakeApp {
     }
 
     func stop() {
-        guard !stopped else { return }
+        lock.lock()
+        let alreadyStopped = stopped
         stopped = true
-        UnixSocket.close(listener)
+        stopping = true
+        lock.unlock()
+        guard !alreadyStopped else { return }
+        // Wake the loop with one last connection so it sees the flag, then wait for it to exit.
+        if let wake = UnixSocket.connect(path: path) { UnixSocket.close(wake) }
+        finished.wait()
         unlink(path)
     }
-
-    deinit { stop() }
 }
 
 final class UnixSocketTests: XCTestCase {

@@ -77,19 +77,32 @@ class TappablePanel: NSView {
     }
 }
 
-/// Left section: what Claude is doing right now, on two rows.
+/// Left section: what Claude is doing right now, on two rows, behind Claude Code's pixel mascot.
 ///
-///     ● RUNNING · 0:42
-///       Run the test suite
+///     [mascot]  RUNNING · 0:42 · +1 MORE
+///               Run the test suite
 ///
-/// The text is drawn directly rather than with labels: two stacked labels carry more padding
-/// than a 30-point strip has room for.
+/// The mascot appears only while the Claude app is running (otherwise a status dot takes its place)
+/// and walks while Claude works. The text is drawn directly rather than with labels: two stacked
+/// labels carry more padding than a 30-point strip has room for.
 final class ActivityView: TappablePanel {
+    /// Claude's orange, as the Claude app uses it.
+    static let claudeOrange = NSColor(srgbRed: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0, alpha: 1)
+    private static let pixel: CGFloat = 2
+    private static let mascotLeft: CGFloat = 8
+
     private let dot = NSView()
     private var statusText = NSAttributedString()
     private var detailText = NSAttributedString()
     private var pulsing = false
-    private static let textInset: CGFloat = 26
+    private(set) var showsMascot = false
+    private var walking = false
+    private var frame_ = 0
+    private var walkTimer: Timer?
+
+    private var textInset: CGFloat {
+        showsMascot ? Self.mascotLeft + CGFloat(Mascot.columns) * Self.pixel + 7 : 26
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -105,13 +118,21 @@ final class ActivityView: TappablePanel {
         ])
     }
 
-    /// `banner` is a short message that temporarily replaces the activity text
-    /// (for example "Typed /clear — press Return to run it").
-    func update(_ activity: SessionActivity?, sessionCount: Int, banner: String?, now: Date) {
+    /// - Parameters:
+    ///   - name: the chat's title, or its folder when the title is unknown.
+    ///   - showName: put the name in the status row too (when the bar is not following a chat).
+    ///   - othersWorking: how many other sessions are busy, shown as "+N MORE".
+    ///   - mascot: whether the Claude app is running, so the mascot is shown.
+    ///   - banner: a short message that temporarily replaces the activity text.
+    func update(_ activity: SessionActivity?, name: String?, showName: Bool, othersWorking: Int,
+                mascot: Bool, banner: String?, now: Date) {
         let color = Palette.dot(for: activity?.phase)
         dot.layer?.backgroundColor = color.cgColor
-        setPulsing(activity?.isWorking ?? false)
+        setMascot(mascot, walking: mascot && (activity?.isWorking ?? false))
+        dot.isHidden = mascot
+        setPulsing(!mascot && (activity?.isWorking ?? false))
 
+        let label = name ?? activity?.project ?? "Claude"
         var top: [String] = []
         var bottom = ""
         if let banner {
@@ -119,13 +140,14 @@ final class ActivityView: TappablePanel {
             bottom = banner
         } else if let activity {
             // Kept short so the status and timer after it still fit on the row.
-            if sessionCount > 1 { top.append(Format.truncateEnd(activity.project.uppercased(), max: 12)) }
+            if showName { top.append(Format.truncateEnd(label.uppercased(), max: 12)) }
             top.append(activity.headline.uppercased())
             if let started = activity.turnStartedAt, activity.turnEndedAt == nil, activity.phase != .idle {
                 top.append(Format.clock(now.timeIntervalSince(started)))
             }
-            // With nothing more specific to say, name the project being worked on.
-            bottom = activity.detail.isEmpty ? activity.project : activity.detail
+            if othersWorking > 0 { top.append("+\(othersWorking) MORE") }
+            // With nothing more specific to say, name the chat.
+            bottom = activity.detail.isEmpty ? label : activity.detail
         } else {
             top = ["CLAUDE"]
             bottom = "No active session"
@@ -145,11 +167,48 @@ final class ActivityView: TappablePanel {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let width = bounds.width - Self.textInset - 8
+        if showsMascot { drawMascot() }
+        let inset = textInset
+        let width = bounds.width - inset - 8
         guard width > 0 else { return }
         let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-        statusText.draw(with: NSRect(x: Self.textInset, y: 17, width: width, height: 11), options: options)
-        detailText.draw(with: NSRect(x: Self.textInset, y: 1.5, width: width, height: 16), options: options)
+        statusText.draw(with: NSRect(x: inset, y: 17, width: width, height: 11), options: options)
+        detailText.draw(with: NSRect(x: inset, y: 1.5, width: width, height: 16), options: options)
+    }
+
+    private func drawMascot() {
+        let size = Self.pixel
+        let height = CGFloat(Mascot.rows) * size
+        let originY = ((bounds.height - height) / 2).rounded()
+        for cell in Mascot.cells(frame: frame_) {
+            // Rows count down from the top; the view's y axis counts up.
+            let rect = NSRect(x: Self.mascotLeft + CGFloat(cell.column) * size,
+                              y: originY + CGFloat(Mascot.rows - 1 - cell.row) * size,
+                              width: size, height: size)
+            (cell.isEye ? NSColor.black : Self.claudeOrange).setFill()
+            rect.fill()
+        }
+    }
+
+    private func setMascot(_ show: Bool, walking: Bool) {
+        if show != showsMascot {
+            showsMascot = show
+            needsDisplay = true
+        }
+        guard walking != self.walking else { return }
+        self.walking = walking
+        walkTimer?.invalidate()
+        walkTimer = nil
+        frame_ = 0
+        needsDisplay = true
+        guard walking else { return }
+        let timer = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.frame_ += 1
+            self.needsDisplay = true
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        walkTimer = timer
     }
 
     private func setPulsing(_ on: Bool) {
@@ -313,11 +372,12 @@ final class QuestionInfoView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func update(_ question: PendingQuestion, position: Int, total: Int, showProject: Bool) {
+    /// `chat` names the chat that is asking, when it is not the one open in Claude.
+    func update(_ question: PendingQuestion, position: Int, total: Int, chat: String?) {
         icon.image = symbolImage(question.symbol, fallback: "questionmark.circle")
         let text = NSMutableAttributedString()
         var title = question.title
-        if showProject { title = question.project + " · " + title }
+        if let chat { title = Format.truncateEnd(chat, max: 24) + " · " + title }
         if total > 1 { title += " (\(position)/\(total))" }
         text.append(NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .bold),

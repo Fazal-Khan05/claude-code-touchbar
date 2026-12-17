@@ -123,6 +123,17 @@ def shot(name):
     subprocess.run(["screencapture", "-b", "-x", os.path.join(args.shots, name + ".png")])
 
 
+def write_chat(name, session, title, focused_ms):
+    """A chat file shaped like the ones the Claude app keeps, in the test's own folder."""
+    folder = os.path.join(work, "desktop-sessions", "org", "user")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"local_{name}.json")
+    with open(path + ".tmp", "w") as f:
+        json.dump({"recordKind": "ccd", "sessionId": f"local_{name}", "cliSessionId": session, "cwd": "/Users/me/Desktop/webshop",
+                   "lastFocusedAt": focused_ms, "isArchived": False, "title": title, "priorCliSessionIds": []}, f)
+    os.replace(path + ".tmp", path)
+
+
 def write_fixtures():
     os.makedirs(os.path.dirname(transcript), exist_ok=True)
     os.makedirs(os.path.join(config, "commands"))
@@ -353,6 +364,39 @@ def main():
         debug(action="frontmost", bundle="com.anthropic.claudefordesktop")
         check("returns when Claude comes to the front", wait_for(lambda s: s.get("presented") is True).get("presented") is True)
         shot("7-idle-in-claude")
+
+        print("following the open chat")
+        state = status()
+        check("the mascot is on the bar while the Claude app runs",
+              state.get("claudeRunning") is not True or state.get("layout", {}).get("mascot", {}).get("visible") is True,
+              state.get("layout", {}).get("mascot"))
+        send("UserPromptSubmit", session="chat-a", prompt="fix it")
+        send("PreToolUse", session="chat-a", tool_name="Bash", tool_input={"command": "npm test", "description": "Run the tests"}, tool_use_id="ta")
+        now_ms = time.time() * 1000
+        write_chat("a", "chat-a", "Fix the login bug", now_ms - 60_000)
+        write_chat("b", "chat-b", "Webshop redesign", now_ms - 1_000)
+        if state.get("claudeRunning"):
+            state = wait_for(lambda s: s.get("openChat") == "Webshop redesign", timeout=4)
+            focused = state.get("focused", {})
+            check("the bar shows the chat open in Claude, not the busy one",
+                  focused.get("session") == "chat-b" and focused.get("chat") == "Webshop redesign", focused)
+            check("a quiet open chat shows as Ready", focused.get("headline") == "Ready", focused)
+            shot("8-open-chat-quiet")
+            write_chat("a", "chat-a", "Fix the login bug", time.time() * 1000)
+            state = wait_for(lambda s: s.get("focused", {}).get("session") == "chat-a", timeout=4)
+            check("switching chats in Claude switches the bar", state.get("focused", {}).get("detail") == "Run the tests", state.get("focused"))
+            ask = Asking("Bash", {"command": "ls"}, session="chat-b")
+            state = wait_for(lambda s: len(s.get("questions", [])) == 1)
+            question = (state.get("questions") or [{}])[0]
+            check("a question from another chat still takes over, named by its chat", question.get("chat") == "Webshop redesign", question)
+            time.sleep(0.8)
+            shot("9-question-other-chat")
+            ask.hang_up()
+            wait_for(lambda s: not s.get("questions"))
+        else:
+            print("  skip  the Claude app is not running, so there is no open chat to follow")
+        shutil.rmtree(os.path.join(work, "desktop-sessions"), ignore_errors=True)
+        send("SessionEnd", session="chat-a")
 
         print("shutting down")
         ask = Asking("Bash", {"command": "sleep 1"})

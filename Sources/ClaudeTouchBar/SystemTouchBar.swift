@@ -35,19 +35,6 @@ enum SystemTouchBar {
         unsafeBitCast(imp, to: Function.self)(NSTouchBar.self, selector, bar)
     }
 
-    /// Adds an item to the Control Strip (the system buttons on the right).
-    static func addTrayItem(_ item: NSTouchBarItem) {
-        guard let (imp, selector) = classMethod("addSystemTrayItem:", on: NSTouchBarItem.self) else { return }
-        typealias Function = @convention(c) (AnyObject, Selector, NSTouchBarItem) -> Void
-        unsafeBitCast(imp, to: Function.self)(NSTouchBarItem.self, selector, item)
-    }
-
-    static func removeTrayItem(_ item: NSTouchBarItem) {
-        guard let (imp, selector) = classMethod("removeSystemTrayItem:", on: NSTouchBarItem.self) else { return }
-        typealias Function = @convention(c) (AnyObject, Selector, NSTouchBarItem) -> Void
-        unsafeBitCast(imp, to: Function.self)(NSTouchBarItem.self, selector, item)
-    }
-
     static func setControlStripPresence(_ identifier: String, _ present: Bool) {
         guard let dfr, let symbol = dlsym(dfr, "DFRElementSetControlStripPresenceForIdentifier") else { return }
         typealias Function = @convention(c) (NSString, Bool) -> Void

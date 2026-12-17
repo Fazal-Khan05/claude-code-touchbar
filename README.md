@@ -8,7 +8,9 @@ This is an unofficial project. It is not made or endorsed by Anthropic.
 
 ## What it does
 
-The left of the bar says what Claude is doing right now: "Running: Run the test suite", "Editing main.swift", "Thinking", and at the end of a turn "Done: 2m 14s, 23 tools". A timer counts the current turn. With several sessions open it shows the one waiting on you, then the one that is working.
+The left of the bar says what Claude is doing right now: "Running: Run the test suite", "Editing main.swift", "Thinking", and at the end of a turn "Done: 2m 14s, 23 tools". A timer counts the current turn. Claude Code's pixel mascot sits in front of it, in Claude's orange, while the Claude app is running, and walks while Claude works.
+
+It follows the chat you have open in the Claude app. If other chats are busy at the same time, the status row says "+1 MORE" (or however many) instead of switching to them. The one exception is a permission question: from any chat, it takes over the bar, with the chat's title in front of it.
 
 The middle shows four figures: how full the context window is, your 5-hour and weekly plan limits, and the tokens used today. Tap it for the long form, which adds when each limit resets.
 
@@ -63,7 +65,11 @@ The app takes the Touch Bar's app region and leaves the system Control Strip (br
 - whenever the Claude desktop app, a terminal or a code editor is the front app;
 - always, when there is a question.
 
-The round x at the left edge closes it. It comes back on your next prompt, the next time you switch to Claude, or when you tap the sparkle that appears in the Control Strip. The menu bar item can change the rule to "Always" or "Only for Questions".
+The round x at the left edge closes it. It comes back on your next prompt, the next time you switch to Claude, or from "Show Touch Bar Now" in the menu bar item. The menu bar item can also change the rule to "Always" or "Only for Questions".
+
+### Which chat it shows
+
+The Claude app keeps a small file for each chat in `~/Library/Application Support/Claude/claude-code-sessions`, including its title and when it was last brought to the front. The bar reads those files (it never writes them) and shows the chat focused most recently, under its title. These files are the app's own and undocumented. If they are missing or change shape, or the Claude app is not running, the bar falls back to showing whichever session is busiest, with its folder name.
 
 The app starts by itself when a Claude Code session starts. Quitting it from the menu bar keeps it quit until you open it again.
 
@@ -130,6 +136,7 @@ The permission path is built to fail towards Claude's normal dialog:
 - Some built-in commands only work in the terminal; the strip lists them anyway.
 - The Touch Bar itself switches off after about a minute without keyboard or trackpad input. The bar is there again when you touch a key.
 - The private API could change in any macOS release.
+- Following the open chat depends on the Claude app's own chat files, which can change in any Claude release.
 
 ## Development
 
@@ -148,4 +155,4 @@ The logic lives in `Sources/TouchBarCore` and has no AppKit dependency. `Sources
 
 MIT. See [LICENSE](LICENSE).
 
-Claude and Claude Code are trademarks of Anthropic. This project is not affiliated with Anthropic.
+Claude, Claude Code and the Claude Code mascot belong to Anthropic. This project is not affiliated with Anthropic.

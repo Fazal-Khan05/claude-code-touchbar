@@ -45,6 +45,10 @@ final class AppController: NSObject, BarActions {
     private var broker = PermissionBroker()
     private var ledger = UsageLedger()
     private let scanner: TranscriptScanner
+    private let chatScanner: DesktopChatScanner
+    /// The Claude desktop app's chats, re-read every second.
+    private var chats: [DesktopChat] = []
+    private var scanningChats = false
     private var plan: PlanUsage?
     private var todayTotals = TokenTotals()
     private var commands: [SlashCommand] = CommandRanking.ordered(BuiltinCommands.all, recent: [])
@@ -83,6 +87,13 @@ final class AppController: NSObject, BarActions {
         defaults = testMode ? (UserDefaults(suiteName: "io.github.fazal-khan05.claudetouchbar.tests") ?? .standard) : .standard
         if testMode { defaults.removePersistentDomain(forName: "io.github.fazal-khan05.claudetouchbar.tests") }
         scanner = TranscriptScanner(projectsDirectory: claudeHome.appendingPathComponent("projects"))
+        // Where the Claude app keeps one file per chat. A test run uses its own folder so it never
+        // reads the user's real chats.
+        let chatsOverride = environment["CTB_DESKTOP_SESSIONS"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        let chatsRoot = chatsOverride ?? (testMode
+            ? URL(fileURLWithPath: socketPath).deletingLastPathComponent().appendingPathComponent("desktop-sessions")
+            : home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions"))
+        chatScanner = DesktopChatScanner(root: chatsRoot)
         recent = defaults.stringArray(forKey: "recentCommands") ?? []
         visibilityMode = BarVisibility.Mode(rawValue: defaults.string(forKey: "visibilityMode") ?? "") ?? .auto
         super.init()
@@ -110,7 +121,7 @@ final class AppController: NSObject, BarActions {
         plan = (try? Data(contentsOf: planFile)).flatMap(PlanUsage.init(saved:))
 
         presenter.actions = self
-        presenter.installTrayItem()
+        presenter.removeLegacyTrayItem()
         if !testMode { menu = StatusMenu(controller: self) }
 
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(frontAppChanged),
@@ -123,6 +134,7 @@ final class AppController: NSObject, BarActions {
 
         reloadCommands()
         scanUsage()
+        scanChats()
         refresh()
     }
 
@@ -130,7 +142,6 @@ final class AppController: NSObject, BarActions {
         for (_, connection) in waiting { connection.reply(HookDecision.none.wire()) }
         waiting = [:]
         presenter.setPresented(false)
-        presenter.removeTrayItem()
         server?.stop()
         Log.write("stopped")
     }
@@ -215,7 +226,7 @@ final class AppController: NSObject, BarActions {
 
         // Project commands follow the session on show. With two busy sessions the focus can flip
         // on every event, so the rescan is rate-limited; `tick` catches up afterwards.
-        if store.focused?.cwd != commandsProject, now.timeIntervalSince(lastCommandScanAt) > 5 { reloadCommands() }
+        if currentSession?.cwd != commandsProject, now.timeIntervalSince(lastCommandScanAt) > 5 { reloadCommands() }
         refresh()
     }
 
@@ -274,10 +285,6 @@ final class AppController: NSObject, BarActions {
         } else {
             hideNow()
         }
-    }
-
-    func barTappedTray() {
-        showNow()
     }
 
     func barTappedActivity() {
@@ -367,7 +374,8 @@ final class AppController: NSObject, BarActions {
         if let banner, banner.until <= now { self.banner = nil }
         let scanInterval: TimeInterval = store.anyWorking ? 4 : 30
         if now.timeIntervalSince(lastScanAt) >= scanInterval { scanUsage() }
-        let projectChanged = store.focused?.cwd != commandsProject
+        scanChats()
+        let projectChanged = currentSession?.cwd != commandsProject
         if now.timeIntervalSince(lastCommandScanAt) >= (projectChanged ? 5 : 300) { reloadCommands() }
         refresh()
     }
@@ -393,7 +401,7 @@ final class AppController: NSObject, BarActions {
 
     private func reloadCommands() {
         lastCommandScanAt = Date()
-        let cwd = store.focused?.cwd
+        let cwd = currentSession?.cwd
         commandsProject = cwd
         let claudeHome = self.claudeHome
         let recent = self.recent
@@ -409,9 +417,46 @@ final class AppController: NSObject, BarActions {
 
     // MARK: Drawing
 
+    /// Whether the Claude desktop app is running: the mascot shows, and the open chat is followed, only then.
+    private var claudeRunning: Bool {
+        claudeApp() != nil
+    }
+
+    /// The chat open in the Claude app, if the app is running and its chat files could be read.
+    private var openChat: DesktopChat? {
+        claudeRunning ? DesktopChats.open(in: chats) : nil
+    }
+
+    /// The session the bar shows: see `ActivityStore.current(openChat:)`.
+    private var currentSession: SessionActivity? {
+        store.current(openChat: openChat)
+    }
+
+    private func chatTitle(_ sessionID: String) -> String? {
+        DesktopChats.title(forSession: sessionID, in: chats)
+    }
+
+    private func scanChats() {
+        guard !scanningChats else { return }
+        scanningChats = true
+        workQueue.async { [chatScanner] in
+            let found = chatScanner.scan()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scanningChats = false
+                if found != self.chats {
+                    self.chats = found
+                    self.refresh()
+                }
+            }
+        }
+    }
+
     private func usageFigures(at now: Date) -> (chips: [UsageChip], detail: [String]) {
-        let focused = store.focused
-        let context = focused?.transcriptPath.flatMap { ledger.contextTokens(forTranscript: $0) }
+        let focused = currentSession
+        let context = focused.flatMap { session in
+            session.transcriptPath.flatMap { ledger.contextTokens(forTranscript: $0) } ?? ledger.contextTokens(forSession: session.sessionID)
+        }
         let window = focused?.contextWindowSize
         return (
             UsageSummary.chips(contextTokens: context, contextWindow: window, plan: plan, today: todayTotals, now: now),
@@ -422,9 +467,21 @@ final class AppController: NSObject, BarActions {
     private func refresh() {
         let now = Date()
         let figures = usageFigures(at: now)
+        let open = openChat
+        let current = store.current(openChat: open)
+        let question = broker.current
+        let following = open != nil && current.map { open?.sessionIDs.contains($0.sessionID) ?? false } == true
+        var questionChat: String?
+        if let question, open?.sessionIDs.contains(question.sessionID) != true {
+            questionChat = chatTitle(question.sessionID) ?? (store.sessions.count > 1 ? question.project : nil)
+        }
         presenter.render(BarModel(
-            activity: store.focused,
-            sessionCount: store.sessions.count,
+            activity: current,
+            activityName: current.flatMap { chatTitle($0.sessionID) } ?? current?.project,
+            showActivityName: !following && store.sessions.count > 1,
+            othersWorking: store.workingCount(excluding: current?.sessionID),
+            claudeRunning: claudeRunning,
+            questionChat: questionChat,
             banner: banner?.text,
             chips: figures.chips,
             detail: figures.detail,
@@ -458,9 +515,9 @@ final class AppController: NSObject, BarActions {
     }
 
     var menuSummary: String {
-        guard let focused = store.focused else { return "No active Claude Code session" }
+        guard let focused = currentSession else { return "No active Claude Code session" }
         let detail = focused.detail.isEmpty ? "" : " — " + Format.truncateEnd(focused.detail, max: 40)
-        return "\(focused.project): \(focused.headline)\(detail)"
+        return "\(chatTitle(focused.sessionID) ?? focused.project): \(focused.headline)\(detail)"
     }
 
     var hooksInstalled: Bool {
@@ -494,6 +551,7 @@ final class AppController: NSObject, BarActions {
                     "title": .string(question.title),
                     "detail": .string(question.detail),
                     "kind": .string(question.kindName),
+                    "chat": chatTitle(question.sessionID).map(JSONValue.string) ?? .null,
                     "options": .array(options),
                 ])
             }),
@@ -502,10 +560,13 @@ final class AppController: NSObject, BarActions {
             "commands": .number(Double(commands.count)),
             "firstCommands": .array(commands.prefix(8).map { .string($0.display) }),
         ]
-        if let focused = store.focused {
+        state["claudeRunning"] = .bool(claudeRunning)
+        state["openChat"] = openChat.map { .string($0.title) } ?? .null
+        if let focused = currentSession {
             state["focused"] = .object([
                 "session": .string(focused.sessionID),
                 "project": .string(focused.project),
+                "chat": chatTitle(focused.sessionID).map(JSONValue.string) ?? .null,
                 "phase": .string("\(focused.phase)"),
                 "headline": .string(focused.headline),
                 "detail": .string(focused.detail),

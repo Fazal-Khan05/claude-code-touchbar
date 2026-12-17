@@ -436,6 +436,12 @@ public struct UsageLedger {
         latestMainByFile[TranscriptPath.canonical(path)]?.contextTokens
     }
 
+    /// Context fill of a session found by its id: transcripts are named `<session id>.jsonl`.
+    public func contextTokens(forSession id: String) -> Int? {
+        let name = id + ".jsonl"
+        return latestMainByFile.first { URL(fileURLWithPath: $0.key).lastPathComponent == name }?.value.contextTokens
+    }
+
     public mutating func prune(before cutoff: Date) {
         records = records.filter { $0.value.timestamp >= cutoff }
     }

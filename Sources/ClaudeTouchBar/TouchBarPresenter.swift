@@ -4,7 +4,15 @@ import TouchBarCore
 /// Everything the bar draws, computed by the controller.
 struct BarModel {
     var activity: SessionActivity?
-    var sessionCount = 0
+    /// The chat's title (or folder) for `activity`.
+    var activityName: String?
+    /// Name the session in the status row: only when the bar is not simply following the open chat.
+    var showActivityName = false
+    var othersWorking = 0
+    /// The Claude app is running, so the mascot is shown.
+    var claudeRunning = false
+    /// The title of the chat asking `question`, when that is not the chat open in Claude.
+    var questionChat: String?
     var banner: String?
     var chips: [UsageChip] = []
     var detail: [String] = []
@@ -22,7 +30,6 @@ protocol BarActions: AnyObject {
     func barClosedBySystem()
     func barTappedActivity()
     func barTappedSync()
-    func barTappedTray()
 }
 
 private extension NSTouchBarItem.Identifier {
@@ -73,7 +80,6 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
     private let questionView = QuestionInfoView()
     private let answerStack = NSStackView()
     private var answerButtons: [(key: String, button: ActionButton)] = []
-    private var trayItem: NSCustomTouchBarItem?
     private var visibility: NSKeyValueObservation?
     private var visibilityCheck: DispatchWorkItem?
 
@@ -82,7 +88,7 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
         bar.delegate = self
         bar.defaultItemIdentifiers = Self.identifiers(for: .main)
 
-        activityView.widthAnchor.constraint(equalToConstant: 206).isActive = true
+        activityView.widthAnchor.constraint(equalToConstant: 214).isActive = true
         // macOS draws its own close box on a bar shown this way and offers no way to hide it,
         // so that is the close button; watching `isVisible` is how the app learns it was used.
         visibility = bar.observe(\.isVisible) { [weak self] _, _ in
@@ -127,27 +133,9 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
 
     // MARK: Showing and hiding
 
-    func installTrayItem() {
-        let item = NSCustomTouchBarItem(identifier: NSTouchBarItem.Identifier(Self.trayIdentifier))
-        let button = NSButton(title: "", target: self, action: #selector(trayTapped))
-        button.image = symbolImage("sparkle")
-        button.imagePosition = .imageOnly
-        item.view = button
-        trayItem = item
-        SystemTouchBar.addTrayItem(item)
-        SystemTouchBar.setControlStripPresence(Self.trayIdentifier, true)
-    }
-
-    /// Takes the icon out of the Control Strip again, so nothing is left behind after quitting.
-    func removeTrayItem() {
-        guard let trayItem else { return }
+    /// Older versions put a sparkle in the Control Strip. Take it away if it is still there.
+    func removeLegacyTrayItem() {
         SystemTouchBar.setControlStripPresence(Self.trayIdentifier, false)
-        SystemTouchBar.removeTrayItem(trayItem)
-        self.trayItem = nil
-    }
-
-    @objc private func trayTapped() {
-        actions?.barTappedTray()
     }
 
     func setPresented(_ presented: Bool) {
@@ -196,12 +184,14 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
         }
         if wanted != mode { apply(wanted) }
 
-        activityView.update(newModel.activity, sessionCount: newModel.sessionCount, banner: newModel.banner, now: newModel.now)
+        activityView.update(newModel.activity, name: newModel.activityName, showName: newModel.showActivityName,
+                            othersWorking: newModel.othersWorking, mascot: newModel.claudeRunning,
+                            banner: newModel.banner, now: newModel.now)
         usageView.update(newModel.chips)
         if previous.commands != newModel.commands { commandScrubber.reloadData() }
         if previous.detail != newModel.detail { detailScrubber.reloadData() }
         if let question = newModel.question {
-            questionView.update(question, position: 1, total: newModel.questionTotal, showProject: newModel.sessionCount > 1)
+            questionView.update(question, position: 1, total: newModel.questionTotal, chat: newModel.questionChat)
         }
         updateAnswerButtons()
     }
@@ -370,6 +360,7 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
         }
         return [
             "activity": measure(activityView),
+            "mascot": (activityView.showsMascot && measure(activityView).visible, 0),
             "usage": measure(usageView),
             "commands": measure(commandScrubber),
             "detail": measure(detailScrubber),
@@ -393,7 +384,6 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
         case "usage": openUsage()
         case "back": closeUsage()
         case "sync": closeUsage(); actions?.barTappedSync()
-        case "tray": actions?.barTappedTray()
         default:
             guard target.hasPrefix("command:"), mode == .main,
                   let command = model.commands.first(where: { $0.name == target.dropFirst(8) })

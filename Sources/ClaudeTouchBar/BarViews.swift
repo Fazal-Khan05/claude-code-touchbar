@@ -282,14 +282,19 @@ final class QuestionInfoView: NSView {
         label.maximumNumberOfLines = 1
         label.cell?.usesSingleLineMode = true
         label.cell?.wraps = false
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        // The text gives way before anything else does. If a long command were allowed to claim
+        // its full width, the Touch Bar would drop the answer buttons to make room for it.
+        label.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        label.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         for view in [icon, label] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        // The Touch Bar reserves each item's fitting size and drops trailing items that do not
+        // fit, so this view's fitting size has to stay small: the wish to be wide is weaker than
+        // the fitting-size pass (priority 50) and only takes effect when there is room to spare.
         let wide = widthAnchor.constraint(equalToConstant: 900)
-        wide.priority = .defaultLow
+        wide.priority = NSLayoutConstraint.Priority(40)
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 30),
             wide,

@@ -112,12 +112,15 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
         answerStack.translatesAutoresizingMaskIntoConstraints = false
         answerStack.setContentCompressionResistancePriority(.required, for: .horizontal)
         answerStack.setContentHuggingPriority(.required, for: .horizontal)
+
     }
 
     private static func identifiers(for mode: Mode) -> [NSTouchBarItem.Identifier] {
         switch mode {
         case .main: return [.activity, .usage, .commands]
         case .usage: return [.back, .detail, .sync]
+        // The question comes first: if the two ever do not fit, the Touch Bar drops trailing
+        // items, so the buttons go before the question does and never appear without it.
         case .question: return [.question, .answers]
         }
     }
@@ -356,7 +359,14 @@ final class TouchBarPresenter: NSObject, NSTouchBarDelegate, NSScrubberDataSourc
     /// an item that does not fit, so "it was added" does not mean "it is shown".
     var layout: [String: (visible: Bool, width: Double)] {
         func measure(_ view: NSView) -> (visible: Bool, width: Double) {
-            (view.window != nil && !view.isHiddenOrHasHiddenAncestor && view.frame.width > 1, Double(view.frame.width))
+            // "Visible" means all of it lies inside the Touch Bar's window: anything past the right
+            // edge is clipped, and a clipped button is as useless as a hidden one.
+            guard let window = view.window, !view.isHiddenOrHasHiddenAncestor, view.frame.width > 1 else {
+                return (false, Double(view.frame.width))
+            }
+            let frame = view.convert(view.bounds, to: nil)
+            let whole = frame.minX >= -1 && frame.maxX <= window.frame.width + 1
+            return (whole, Double(view.frame.width))
         }
         return [
             "activity": measure(activityView),

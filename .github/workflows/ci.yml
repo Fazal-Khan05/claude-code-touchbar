@@ -6,7 +6,9 @@ on:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # An Intel runner: Touch Bar Macs are mostly Intel, and GitHub's arm64 macOS runners
+    # (macos-latest) were too short of capacity to pick this job up.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - name: Build

@@ -118,7 +118,8 @@ final class ActivityView: TappablePanel {
             top = ["NOTE"]
             bottom = banner
         } else if let activity {
-            if sessionCount > 1 { top.append(activity.project.uppercased()) }
+            // Kept short so the status and timer after it still fit on the row.
+            if sessionCount > 1 { top.append(Format.truncateEnd(activity.project.uppercased(), max: 12)) }
             top.append(activity.headline.uppercased())
             if let started = activity.turnStartedAt, activity.turnEndedAt == nil, activity.phase != .idle {
                 top.append(Format.clock(now.timeIntervalSince(started)))
